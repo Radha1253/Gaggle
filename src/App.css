@@ -2519,3 +2519,95 @@ body {
 .invite-code-chip:hover {
   background: #ffe9df;
 }
+
+/* ── Flock picker (after sign-in / "Switch flock") ── */
+.flock-pick-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+}
+
+.flock-pick-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: 2px solid rgba(226, 207, 200, 0.9);
+  background: rgba(255, 250, 247, 0.97);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.flock-pick-item:hover:not(:disabled) {
+  transform: translateY(-1px);
+  border-color: #d8b8aa;
+  box-shadow: 0 4px 12px rgba(163, 132, 116, 0.14);
+}
+
+.flock-pick-item:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.flock-pick-item.current {
+  border-color: #c89a7d;
+  background: #fff4ee;
+}
+
+.flock-pick-emoji {
+  font-size: 1.6rem;
+  line-height: 1;
+}
+
+.flock-pick-copy {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.flock-pick-copy strong {
+  color: #6d5347;
+  font-size: 1rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flock-pick-copy span {
+  color: #b08979;
+  font-size: 0.82rem;
+}
+
+.flock-pick-arrow {
+  color: #c89a7d;
+  font-weight: 800;
+}
+
+.flock-pick-footer {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  margin-top: 16px;
+}
+
+.flock-pick-link {
+  border: none;
+  background: none;
+  padding: 4px 0;
+  color: #9b7d70;
+  font-family: inherit;
+  font-size: 0.88rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.flock-pick-link:hover {
+  color: #6d5347;
+}

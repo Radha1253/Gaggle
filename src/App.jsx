@@ -350,7 +350,7 @@ function SignInScreen({ onSignIn }) {
         await supabase.auth.signOut();
         setLoading(false); return;
       }
-      onSignIn(profile);
+      onSignIn(profile, { pickFlock: true });
     } catch (err) {
       setAuthError('Something went wrong. Try again.');
     }
@@ -704,6 +704,188 @@ function SignInScreen({ onSignIn }) {
   );
 }
 
+// ─── FlockPickerScreen ───────────────────────────────────────────────────────
+// Shown after sign-in (and from the menu): open one of your flocks,
+// make a new one, or join one with an invite code.
+// view: 'list' | 'create' | 'join'
+function FlockPickerScreen({ currentUser, onPicked, onCancel, cancelLabel }) {
+  const [flocks, setFlocks]         = useState([]);
+  const [listLoading, setListLoading] = useState(true);
+  const [view, setView]             = useState('list');
+  const [busy, setBusy]             = useState(false);
+  const [error, setError]           = useState('');
+  const [flockName, setFlockName]   = useState('');
+  const [flockEmoji, setFlockEmoji] = useState(FLOCK_EMOJIS[0]);
+  const [inviteCode, setInviteCode] = useState('');
+
+  useEffect(() => {
+    (async () => {
+      const { data, error: err } = await supabase.rpc('my_flocks');
+      if (err) setError(err.message);
+      const list = data || [];
+      setFlocks(list);
+      if (list.length === 0) setView('create');
+      setListLoading(false);
+    })();
+  }, []);
+
+  // Run one of the flock functions, then reload the profile with the new flock.
+  const runAndOpen = async (rpcName, args) => {
+    setBusy(true); setError('');
+    try {
+      const { error: err } = await supabase.rpc(rpcName, args);
+      if (err) throw err;
+      const { data: sess } = await supabase.auth.getSession();
+      const profile = await loadProfile(sess.session.user.id);
+      if (!profile?.flock) throw new Error('Could not open that flock. Try again.');
+      onPicked(profile);
+    } catch (err) {
+      setError(err.message || 'Something went wrong. Try again.');
+      setBusy(false);
+    }
+  };
+
+  const handleCreate = (e) => {
+    e.preventDefault();
+    if (!flockName.trim()) return;
+    runAndOpen('create_flock', { p_flock_name: flockName.trim(), p_flock_emoji: flockEmoji });
+  };
+
+  const handleJoin = (e) => {
+    e.preventDefault();
+    if (inviteCode.trim().length !== 6) { setError('Invite codes are 6 characters.'); return; }
+    runAndOpen('join_flock', { p_invite_code: inviteCode.trim() });
+  };
+
+  const switchView = (next) => { setView(next); setError(''); };
+  const name = currentUser?.user?.username;
+
+  return (
+    <div className="signin-screen">
+      <div className="signin-card">
+        <h1 className="signin-title">{name ? `Hi, ${name}` : 'Your flocks'}</h1>
+        <p className="signin-sub">
+          {view === 'list'   && 'Which flock are you flying with?'}
+          {view === 'create' && 'Start a new flock'}
+          {view === 'join'   && 'Join friends with their code'}
+        </p>
+
+        {error && <p className="signup-field-error" style={{ marginBottom: 8 }}>{error}</p>}
+
+        {view === 'list' && (
+          <>
+            {listLoading ? (
+              <p className="flock-join-hint">Loading your flocks…</p>
+            ) : (
+              <div className="flock-pick-list">
+                {flocks.map((f) => (
+                  <button
+                    key={f.id}
+                    type="button"
+                    className={`flock-pick-item ${f.is_active ? 'current' : ''}`}
+                    disabled={busy}
+                    onClick={() => runAndOpen('switch_flock', { p_flock_id: f.id })}
+                  >
+                    <span className="flock-pick-emoji">{f.emoji || '🪿'}</span>
+                    <span className="flock-pick-copy">
+                      <strong>{f.name}</strong>
+                      <span>
+                        {f.member_count} goose{f.member_count === 1 ? '' : 'e'}
+                        {f.is_active ? ' · last opened' : ''}
+                      </span>
+                    </span>
+                    <span className="flock-pick-arrow" aria-hidden="true">→</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flock-mode-toggle" style={{ marginTop: 18 }}>
+              <button type="button" className="flock-mode-btn" onClick={() => switchView('create')}>
+                + Create a flock
+              </button>
+              <button type="button" className="flock-mode-btn" onClick={() => switchView('join')}>
+                Join with a code
+              </button>
+            </div>
+          </>
+        )}
+
+        {view === 'create' && (
+          <form className="signin-form" onSubmit={handleCreate}>
+            <label className="signin-field">
+              <span>Flock name</span>
+              <input
+                type="text"
+                value={flockName}
+                onChange={(e) => setFlockName(e.target.value)}
+                maxLength={40}
+                placeholder="e.g. Dorm 4B Geese"
+                autoFocus
+              />
+            </label>
+            <div className="signin-field">
+              <span>Pick an emoji</span>
+              <div className="flock-emoji-picker">
+                {FLOCK_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    className={`flock-emoji-option ${flockEmoji === emoji ? 'selected' : ''}`}
+                    onClick={() => setFlockEmoji(emoji)}
+                    aria-label={`Use ${emoji}`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <button type="submit" className="signin-button" disabled={busy || !flockName.trim()}>
+              {busy ? 'Creating…' : 'Create flock'}
+            </button>
+          </form>
+        )}
+
+        {view === 'join' && (
+          <form className="signin-form" onSubmit={handleJoin}>
+            <label className="signin-field">
+              <span>Invite code</span>
+              <input
+                type="text"
+                className="invite-code-input"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                maxLength={6}
+                placeholder="K7Q2MX"
+                autoCapitalize="characters"
+                autoComplete="off"
+                autoFocus
+              />
+            </label>
+            <p className="flock-join-hint">Ask someone in the flock — their code is on their Home tab.</p>
+            <button type="submit" className="signin-button" disabled={busy || inviteCode.length !== 6}>
+              {busy ? 'Joining…' : 'Join flock'}
+            </button>
+          </form>
+        )}
+
+        <div className="flock-pick-footer">
+          {view !== 'list' && flocks.length > 0 && (
+            <button type="button" className="flock-pick-link" onClick={() => switchView('list')}>
+              ← Back to my flocks
+            </button>
+          )}
+          {onCancel && (
+            <button type="button" className="flock-pick-link" onClick={onCancel}>
+              {cancelLabel}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function App() {
   // 'loading' → 'signin' → 'app'
   // Order: signin → loading → app
@@ -712,9 +894,17 @@ export default function App() {
   const [appScreen, setAppScreen] = useState('checking');
   const [currentUser, setCurrentUser] = useState(null);
   const handleLoadingDone = useCallback(() => setAppScreen('app'), []);
-  const handleSignIn = useCallback((userData) => {
+  // Where the flock picker was opened from: 'login' (then play the loading
+  // screen) or 'menu' (go straight back into the app).
+  const [pickerFrom, setPickerFrom] = useState('login');
+  const handleSignIn = useCallback((userData, opts = {}) => {
     setCurrentUser(userData);
-    setAppScreen('loading'); // play loading screen after sign-in click
+    if (opts.pickFlock) {
+      setPickerFrom('login');
+      setAppScreen('pickflock');
+    } else {
+      setAppScreen('loading'); // play loading screen after sign-in click
+    }
   }, []);
 
   // Restore session on refresh so people stay signed in
@@ -854,6 +1044,26 @@ export default function App() {
     setActiveTab('Home');
     setMenuOpen(false);
     setAppScreen('signin');
+  };
+
+  // Opened a different flock: clear everything from the old one.
+  const handleFlockPicked = (profile) => {
+    setFlockMembers([]);
+    setSavedPlaces([]);
+    setLeaderboardRows([]);
+    setSelectedPlace(null);
+    setTypeFilter(null);
+    setDbMessage('');
+    setActiveTab('Home');
+    setMenuOpen(false);
+    setCurrentUser(profile);
+    setAppScreen(pickerFrom === 'login' ? 'loading' : 'app');
+  };
+
+  const handleOpenFlockPicker = () => {
+    setMenuOpen(false);
+    setPickerFrom('menu');
+    setAppScreen('pickflock');
   };
 
   // All places for the current flock, with tagged people embedded.
@@ -1160,6 +1370,14 @@ export default function App() {
   if (appScreen === 'checking') return null;
   if (appScreen === 'loading') return <LoadingScreen onDone={handleLoadingDone} />;
   if (appScreen === 'signin') return <SignInScreen onSignIn={handleSignIn} />;
+  if (appScreen === 'pickflock') return (
+    <FlockPickerScreen
+      currentUser={currentUser}
+      onPicked={handleFlockPicked}
+      onCancel={pickerFrom === 'menu' ? () => setAppScreen('app') : handleSignOut}
+      cancelLabel={pickerFrom === 'menu' ? 'Cancel' : 'Sign out'}
+    />
+  );
 
   return (
     <div className="app-shell">
@@ -1233,6 +1451,9 @@ export default function App() {
                   {item}
                 </button>
               ))}
+              <button type="button" className="dropdown-item" onClick={handleOpenFlockPicker}>
+                Switch flock
+              </button>
               <button type="button" className="dropdown-item" onClick={handleSignOut}>
                 Sign out
               </button>
