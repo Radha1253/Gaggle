@@ -1754,6 +1754,15 @@ const MAP_COLORS = {
   space:     '#21171a',
 };
 
+// Country labels: short code by default, full name for the one that was tapped.
+const COUNTRY_LABEL_LAYER = /^label_country/;
+const COUNTRY_FULL_NAME = ['coalesce', ['get', 'name_en'], ['get', 'name']];
+function countryLabelField(expandedName) {
+  const short = ['coalesce', ['get', 'iso_a2'], COUNTRY_FULL_NAME];
+  if (!expandedName) return short;
+  return ['case', ['==', ['get', 'name'], expandedName], COUNTRY_FULL_NAME, short];
+}
+
 // Recolor the OpenFreeMap style in Gaggle colors and turn on the globe.
 function gaggleStyle(style) {
   const C = MAP_COLORS;
@@ -1763,6 +1772,7 @@ function gaggleStyle(style) {
     const id = l.id || '';
 
     if (l.type === 'raster' || l.type === 'hillshade') return []; // shaded relief clashes with the palette
+    if (/shield|one_way_arrow|hatching/.test(id)) return [];           // road shields, arrows, rail hatching = clutter
     if (l.type === 'background') {
       l.paint['background-color'] = C.ground;
       return [l];
@@ -1808,6 +1818,20 @@ function gaggleStyle(style) {
       l.paint['text-color'] = /water|ocean|sea|lake|bay|river/.test(id) ? '#eef5f6' : C.text;
       l.paint['text-halo-color'] = C.halo;
       l.paint['text-halo-width'] = 1.2;
+      l.paint['text-halo-blur'] = 0.4;
+    }
+    if (COUNTRY_LABEL_LAYER.test(id)) {
+      // Two-letter code (US, FR…) until tapped; see countryLabelField()
+      l.layout['text-field'] = countryLabelField(null);
+      l.layout['text-size'] = ['interpolate', ['linear'], ['zoom'], 1, 9, 4, 11, 8, 13];
+      l.layout['text-letter-spacing'] = 0.12;
+      l.paint['text-color'] = C.text;
+      l.paint['text-opacity'] = 0.9;
+    } else if (id === 'label_state') {
+      l.layout['text-size'] = ['interpolate', ['linear'], ['zoom'], 5, 8, 8, 11];
+      l.paint['text-color'] = 'rgba(248, 237, 226, 0.7)';
+    } else if (/^water_name/.test(id)) {
+      l.paint['text-color'] = 'rgba(238, 245, 246, 0.85)';
     }
     return [l];
   });
@@ -1817,13 +1841,13 @@ function gaggleStyle(style) {
     layers,
     projection: { type: 'globe' },
     sky: {
-      'sky-color': C.space,
-      'horizon-color': '#6d4f4a',
-      'fog-color': C.ground,
-      'sky-horizon-blend': 0.6,
-      'horizon-fog-blend': 0.6,
-      'fog-ground-blend': 0.9,
-      'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0],
+      'sky-color': '#f3c9c0',
+      'horizon-color': '#f7ddd2',
+      'fog-color': '#f7ddd2',
+      'sky-horizon-blend': 0.5,
+      'horizon-fog-blend': 0.8,
+      'fog-ground-blend': 0.95,
+      'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 0.85, 4, 0.6, 7, 0],
     },
   };
 }
@@ -2381,10 +2405,40 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
         maxPitch: 60,
       });
 
+      const countryLayers = (style.layers || [])
+        .map((l) => l.id)
+        .filter((id) => COUNTRY_LABEL_LAYER.test(id));
+      let expandedCountry = null;
+      const setExpandedCountry = (name) => {
+        if (name === expandedCountry) return;
+        expandedCountry = name;
+        countryLayers.forEach((id) => {
+          if (created.getLayer(id)) created.setLayoutProperty(id, 'text-field', countryLabelField(name));
+        });
+      };
+
       created.on('click', (e) => {
         // Clicks on a pin or popup are handled by those elements
         if (e.originalEvent?.target?.closest?.('.gaggle-marker, .maplibregl-popup')) return;
+
+        // Tapping a country's short label shows its full name instead of adding a place
+        if (countryLayers.length) {
+          const { x, y } = e.point;
+          const hit = created.queryRenderedFeatures([[x - 16, y - 10], [x + 16, y + 10]], { layers: countryLayers })[0];
+          if (hit?.properties?.name) {
+            setExpandedCountry(hit.properties.name === expandedCountry ? null : hit.properties.name);
+            return;
+          }
+        }
+
+        setExpandedCountry(null);
         startPinRef.current({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+      });
+
+      // Pointer cursor over country labels so they look tappable
+      countryLayers.forEach((id) => {
+        created.on('mouseenter', id, () => { created.getCanvas().style.cursor = 'pointer'; });
+        created.on('mouseleave', id, () => { created.getCanvas().style.cursor = ''; });
       });
 
       resizeObserver = new ResizeObserver(() => created.resize());
