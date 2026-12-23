@@ -1,5 +1,8 @@
 import { useEffect, useCallback, useMemo, useRef, useState } from 'react';
 import './App.css';
+import { createPortal } from 'react-dom';
+import maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { supabase } from './lib/supabase';
 
 import gooseOneArt from './assets/Rashi-2.png';
@@ -27,7 +30,6 @@ import placeTwoArt from './assets/memory.png';
 import placeThreeArt from './assets/fun.png';
 import placeFourArt from './assets/work.png';
 
-import mapImage from './assets/Map.jpg';
 import breadcrumbArt from './assets/breadcrumb.png'; // swap filename to match your image
 
 const menuItems = ['Home', 'Places', 'Map', 'Points', 'Wrapped'];
@@ -254,7 +256,7 @@ async function uploadPlacePhotos({ photos, flockId, placeId, userId }) {
 
 // Supabase Auth needs an email, so usernames map to a fake one.
 // "Confirm email" must be OFF in Supabase → Authentication → Providers → Email.
-const EMAIL_DOMAIN = 'gaggle.local';
+const EMAIL_DOMAIN = 'gaggle.surf';
 const usernameToEmail = (u) => `${u.trim().toLowerCase()}@${EMAIL_DOMAIN}`;
 
 function validateUsername(u) {
@@ -1106,12 +1108,8 @@ export default function App() {
       name: place.name || '',
       review: place.review || '',
       rating: place.rating || 0,
-      relX: place.rel_x,
-      relY: place.rel_y,
-      pixelX: null,
-      pixelY: null,
-      relXPercent: place.rel_x != null ? `${(place.rel_x * 100).toFixed(1)}%` : '',
-      relYPercent: place.rel_y != null ? `${(place.rel_y * 100).toFixed(1)}%` : '',
+      lat: place.lat,
+      lng: place.lng,
       people: (place.place_people || [])
         .map((row) => usernameById[row.goose_id])
         .filter(Boolean),
@@ -1173,8 +1171,8 @@ export default function App() {
           name: placeData.name || 'Untitled place',
           review: placeData.review || '',
           rating: placeData.rating || 0,
-          rel_x: placeData.relX,
-          rel_y: placeData.relY,
+          lat: placeData.lat,
+          lng: placeData.lng,
           photo_count: placeData.photos?.length || 0,
           place_type: placeData.placeType || 'cafe',
           created_by_goose_id: creatorId,
@@ -1605,8 +1603,6 @@ export default function App() {
           <section className="map-panel">
             <div className="map-frame">
               <ZoomableMap
-                src={mapImage}
-                alt="Map"
                 onSavePlace={handleSavePlace}
                 onUpdatePlace={handleUpdatePlace}
                 focusedPlace={selectedPlace}
@@ -1737,18 +1733,175 @@ export default function App() {
   );
 }
 
+// ─── Globe map (MapLibre) ────────────────────────────────────────────────────
+// Free OpenStreetMap vector tiles from OpenFreeMap — no API key needed.
+const MAP_STYLE_URL = 'https://tiles.openfreemap.org/styles/liberty';
+const HOME_VIEW  = { center: [-97.7386, 30.2869], zoom: 15.2 }; // UT campus
+const WORLD_VIEW = { center: [-40, 25], zoom: 1.3 };
+
+// Gaggle's map colors (matched to the original campus map)
+const MAP_COLORS = {
+  ground:    '#3b2a28',
+  ground2:   '#45322f',
+  building:  '#df8e99',
+  park:      '#7f9d6a',
+  water:     '#8fb1b8',
+  ice:       '#efe6df',
+  road:      '#f2e6d8',
+  roadMinor: '#c9b6a8',
+  text:      '#f8ede2',
+  halo:      '#3b2a28',
+  space:     '#21171a',
+};
+
+// Recolor the OpenFreeMap style in Gaggle colors and turn on the globe.
+function gaggleStyle(style) {
+  const C = MAP_COLORS;
+  const layers = style.layers.flatMap((layer) => {
+    const l = { ...layer, paint: { ...(layer.paint || {}) }, layout: { ...(layer.layout || {}) } };
+    const sl = l['source-layer'] || '';
+    const id = l.id || '';
+
+    if (l.type === 'raster' || l.type === 'hillshade') return []; // shaded relief clashes with the palette
+    if (l.type === 'background') {
+      l.paint['background-color'] = C.ground;
+      return [l];
+    }
+    if (l.type === 'fill') {
+      delete l.paint['fill-pattern'];
+      if (sl === 'building') {
+        l.paint['fill-color'] = C.building;
+        l.paint['fill-outline-color'] = C.building;
+      } else if (sl === 'water') {
+        l.paint['fill-color'] = C.water;
+      } else if (/ice|glacier/.test(id)) {
+        l.paint['fill-color'] = C.ice;
+      } else if (sl === 'park' || /grass|wood|park|forest|pitch|garden|cemetery|golf/.test(id)) {
+        l.paint['fill-color'] = C.park;
+      } else {
+        l.paint['fill-color'] = C.ground2;
+      }
+      return [l];
+    }
+    if (l.type === 'fill-extrusion') {
+      l.paint['fill-extrusion-color'] = C.building;
+      return [l];
+    }
+    if (l.type === 'line') {
+      delete l.paint['line-pattern'];
+      if (sl === 'transportation') {
+        if (/casing/.test(id)) l.paint['line-color'] = C.ground;
+        else if (/minor|service|path|track|pedestrian|footway|cycle/.test(id)) l.paint['line-color'] = C.roadMinor;
+        else l.paint['line-color'] = C.road;
+      } else if (sl === 'waterway') {
+        l.paint['line-color'] = C.water;
+      } else if (sl === 'boundary') {
+        l.paint['line-color'] = 'rgba(242, 230, 216, 0.45)';
+      } else if (sl === 'building') {
+        l.paint['line-color'] = C.building;
+      } else if (sl === 'park') {
+        l.paint['line-color'] = C.park;
+      }
+      return [l];
+    }
+    if (l.type === 'symbol' && l.layout['text-field'] !== undefined) {
+      l.paint['text-color'] = /water|ocean|sea|lake|bay|river/.test(id) ? '#eef5f6' : C.text;
+      l.paint['text-halo-color'] = C.halo;
+      l.paint['text-halo-width'] = 1.2;
+    }
+    return [l];
+  });
+
+  return {
+    ...style,
+    layers,
+    projection: { type: 'globe' },
+    sky: {
+      'sky-color': C.space,
+      'horizon-color': '#6d4f4a',
+      'fog-color': C.ground,
+      'sky-horizon-blend': 0.6,
+      'horizon-fog-blend': 0.6,
+      'fog-ground-blend': 0.9,
+      'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0],
+    },
+  };
+}
+
+// Puts React content on the map at a coordinate (follows the globe as it spins).
+function MapMarker({ map, lat, lng, raised = false, children }) {
+  const [el] = useState(() => {
+    const div = document.createElement('div');
+    div.className = 'gaggle-marker';
+    return div;
+  });
+  const markerRef = useRef(null);
+
+  useEffect(() => {
+    const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' })
+      .setLngLat([lng, lat])
+      .addTo(map);
+    markerRef.current = marker;
+    return () => marker.remove();
+  }, [map]);
+
+  useEffect(() => { markerRef.current?.setLngLat([lng, lat]); }, [lat, lng]);
+  useEffect(() => { el.style.zIndex = raised ? '3' : '1'; }, [raised]);
+
+  return createPortal(children, el);
+}
+
+// A popup bubble on the map whose contents are React.
+function MapPopup({ map, lat, lng, children }) {
+  const [el] = useState(() => document.createElement('div'));
+  const popupRef = useRef(null);
+
+  useEffect(() => {
+    const popup = new maplibregl.Popup({
+      closeButton: false,
+      closeOnClick: false,
+      anchor: 'bottom',
+      offset: [0, -66],
+      maxWidth: 'none',
+      className: 'gaggle-popup',
+    })
+      .setDOMContent(el)
+      .setLngLat([lng, lat])
+      .addTo(map);
+    popupRef.current = popup;
+    return () => popup.remove();
+  }, [map]);
+
+  useEffect(() => { popupRef.current?.setLngLat([lng, lat]); }, [lat, lng]);
+
+  return createPortal(children, el);
+}
+
 // ─── MapWrapped ────────────────────────────────────────────────────────────
 function MapWrapped({ savedPlaces = [] }) {
   const containerRef = useRef(null);
   const [dims, setDims] = useState({ width: 600, height: 480 });
 
   // Oldest → newest, so "Start" is the first place and "Latest" the newest
-  const places = useMemo(
-    () => savedPlaces
-      .filter((p) => p.relX != null && p.relY != null)
-      .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? ''))),
-    [savedPlaces]
-  );
+  // Oldest → newest, with each place's spot scaled into the box around all of
+  // them (relX / relY run 0–1, north at the top).
+  const places = useMemo(() => {
+    const sorted = savedPlaces
+      .filter((p) => p.lat != null && p.lng != null)
+      .sort((a, b) => String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? '')));
+    if (sorted.length === 0) return [];
+    const lats = sorted.map((p) => p.lat);
+    const lngs = sorted.map((p) => p.lng);
+    const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+    const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+    const latSpan = maxLat - minLat || 1;
+    const lngSpan = maxLng - minLng || 1;
+    return sorted.map((p) => ({
+      ...p,
+      relX: maxLng === minLng ? 0.5 : (p.lng - minLng) / lngSpan,
+      relY: maxLat === minLat ? 0.5 : (maxLat - p.lat) / latSpan,
+    }));
+  }, [savedPlaces]);
 
   useEffect(() => {
     const measure = () => {
@@ -2144,17 +2297,12 @@ function PlaceDetailPanel({ place, onClose, onUpdatePlace, flockMembers = [] }) 
 
 
 // ─── ZoomableMap ──────────────────────────────────────────────────────────────
-function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, savedPlaces = [], typeFilter, onClearFilter, flockMembers = [] }) {
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const [dragging, setDragging] = useState(false);
-  const [hasMoved, setHasMoved] = useState(false);
-  const lastPos = useRef({ x: 0, y: 0 });
-  const containerRef = useRef(null);
+function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, savedPlaces = [], typeFilter, onClearFilter, flockMembers = [] }) {
+  const mapContainerRef = useRef(null);
   const fileInputRef = useRef(null);
-
-  const NATURAL_W = 2009;
-  const NATURAL_H = 1390;
+  const [map, setMap] = useState(null);
+  const [mapError, setMapError] = useState('');
+  const [locating, setLocating] = useState(false);
 
   const emptyFormState = {
     name: '',
@@ -2166,16 +2314,17 @@ function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFoc
     placeType: 'cafe',
   };
 
-  const [pin, setPin] = useState(null);
-  const [galleryIndex, setGalleryIndex] = useState(0);
+  const [pin, setPin] = useState(null); // { lat, lng } of a place being added
   const [formState, setFormState] = useState(emptyFormState);
 
   const panelOpen = Boolean(pin);
   const displayPlace = focusedPlace || null;
+  const detailOpen = Boolean(displayPlace);
 
-  useEffect(() => {
-    setGalleryIndex(0);
-  }, [focusedPlace?.id, focusedPlace?.dbId, pin?.relX, pin?.relY]);
+  const mappablePlaces = useMemo(
+    () => savedPlaces.filter((p) => p.lat != null && p.lng != null),
+    [savedPlaces]
+  );
 
   const revokePhotoUrls = (photos = []) => {
     photos.forEach((photo) => {
@@ -2192,161 +2341,114 @@ function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFoc
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
-  const clampOffset = (rawX, rawY, s) => {
-    const container = containerRef.current;
-    if (!container) return { x: rawX, y: rawY };
-
-    const { width: cw, height: ch } = container.getBoundingClientRect();
-    const baseW = cw;
-    const baseH = (NATURAL_H / NATURAL_W) * baseW;
-    const w = baseW * s;
-    const h = baseH * s;
-
-    const x = w <= cw ? (cw - w) / 2 : Math.min(0, Math.max(cw - w, rawX));
-    const y = h <= ch ? (ch - h) / 2 : Math.min(0, Math.max(ch - h, rawY));
-
-    return { x, y };
-  };
-
-  const handleWheel = (e) => {
-    e.preventDefault();
-    const container = containerRef.current;
-    if (!container) return;
-
-    const rect = container.getBoundingClientRect();
-    const delta = e.deltaY > 0 ? -0.12 : 0.12;
-
-    setScale((prevScale) => {
-      const nextScale = Math.min(2.5, Math.max(0.9, prevScale + delta));
-      if (nextScale === prevScale) return prevScale;
-
-      const cursorX = e.clientX - rect.left;
-      const cursorY = e.clientY - rect.top;
-
-      setOffset((prevOffset) => {
-        const ratio = nextScale / prevScale;
-        const rawX = cursorX - (cursorX - prevOffset.x) * ratio;
-        const rawY = cursorY - (cursorY - prevOffset.y) * ratio;
-        return clampOffset(rawX, rawY, nextScale);
-      });
-
-      return nextScale;
-    });
-  };
-
-  const handleMouseMove = (e) => {
-    if (!dragging) return;
-    const dx = e.clientX - lastPos.current.x;
-    const dy = e.clientY - lastPos.current.y;
-    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) setHasMoved(true);
-    lastPos.current = { x: e.clientX, y: e.clientY };
-    setOffset((prev) => clampOffset(prev.x + dx, prev.y + dy, scale));
-  };
-
-  const handleMouseDown = (e) => {
-    e.preventDefault();
-    setDragging(true);
-    setHasMoved(false);
-    lastPos.current = { x: e.clientX, y: e.clientY };
-  };
-
-  const stopDragging = () => { setDragging(false); };
-
-  const applyZoom = (delta) => {
-    const container = containerRef.current;
-    if (!container) return;
-    const { width: cw, height: ch } = container.getBoundingClientRect();
-    setScale((prevScale) => {
-      const nextScale = Math.min(2.5, Math.max(0.9, prevScale + delta));
-      if (nextScale === prevScale) return prevScale;
-      setOffset((prevOffset) => {
-        const ratio = nextScale / prevScale;
-        const rawX = cw / 2 - (cw / 2 - prevOffset.x) * ratio;
-        const rawY = ch / 2 - (ch / 2 - prevOffset.y) * ratio;
-        return clampOffset(rawX, rawY, nextScale);
-      });
-      return nextScale;
-    });
-  };
-
-  const resetView = () => {
-    setScale(1);
-    setOffset({ x: 0, y: 0 });
-  };
-
-  const focusPlaceInView = (targetPlace) => {
-    const container = containerRef.current;
-    if (!container || !targetPlace) return;
-    const rect = container.getBoundingClientRect();
-    const baseW = rect.width;
-    const baseH = (NATURAL_H / NATURAL_W) * baseW;
-    const targetScale = 1.8;
-    const pointX = targetPlace.relX * baseW * targetScale;
-    const pointY = targetPlace.relY * baseH * targetScale;
-    const rawOffsetX = rect.width * 0.5 - pointX;
-    const rawOffsetY = rect.height * 0.42 - pointY;
-    setScale(targetScale);
-    setOffset(clampOffset(rawOffsetX, rawOffsetY, targetScale));
-  };
-
-  useEffect(() => {
-    const frame1 = requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        setPin(null);
-        setGalleryIndex(0);
-        if (focusedPlace) {
-          focusPlaceInView(focusedPlace);
-        } else {
-          resetView();
-        }
-      });
-    });
-    return () => cancelAnimationFrame(frame1);
-  }, [focusedPlace]);
-
-  const getScreenPoint = (targetPin) => {
-    if (!targetPin || !containerRef.current) return null;
-    const rect = containerRef.current.getBoundingClientRect();
-    const baseW = rect.width;
-    const baseH = (NATURAL_H / NATURAL_W) * baseW;
-    const w = baseW * scale;
-    const h = baseH * scale;
-    const imgX = w <= rect.width ? (rect.width - w) / 2 : offset.x;
-    const imgY = h <= rect.height ? (rect.height - h) / 2 : offset.y;
-    return {
-      x: imgX + targetPin.relX * baseW * scale,
-      y: imgY + targetPin.relY * baseH * scale,
-    };
-  };
-
-  const handleClick = (e) => {
-    if (dragging || hasMoved) return;
-    const container = containerRef.current;
-    if (!container) return;
-    const rect = container.getBoundingClientRect();
-    const localX = e.clientX - rect.left;
-    const localY = e.clientY - rect.top;
-    const baseW = rect.width;
-    const baseH = (NATURAL_H / NATURAL_W) * baseW;
-    const w = baseW * scale;
-    const h = baseH * scale;
-    const imgX = w <= rect.width ? (rect.width - w) / 2 : offset.x;
-    const imgY = h <= rect.height ? (rect.height - h) / 2 : offset.y;
-    const relX = Math.min(1, Math.max(0, (localX - imgX) / (baseW * scale)));
-    const relY = Math.min(1, Math.max(0, (localY - imgY) / (baseH * scale)));
-
+  // Start a new place at a spot on the globe
+  const startPinAt = ({ lat, lng }) => {
     if (onFocusPlace) onFocusPlace(null);
     revokePhotoUrls(formState.photos);
-
-    setPin({
-      relX, relY,
-      pixelX: Math.round(relX * baseW),
-      pixelY: Math.round(relY * baseH),
-      name: '', review: '', people: [], rating: 0, photos: [],
-      placeType: formState.placeType || 'cafe',
-    });
-
+    setPin({ lat, lng });
     resetDraftForm();
+  };
+
+  // The map is created once, so its click handler reads the latest function from a ref
+  const startPinRef = useRef(startPinAt);
+  startPinRef.current = startPinAt;
+
+  // ── Create the globe once
+  useEffect(() => {
+    let cancelled = false;
+    let created = null;
+    let resizeObserver = null;
+
+    (async () => {
+      let style;
+      try {
+        const res = await fetch(MAP_STYLE_URL);
+        if (!res.ok) throw new Error(`style ${res.status}`);
+        style = gaggleStyle(await res.json());
+      } catch (err) {
+        console.error('Map style failed to load:', err);
+        setMapError('The map couldn’t load. Check your connection and reopen the Map tab.');
+        style = gaggleStyle({ version: 8, sources: {}, layers: [{ id: 'background', type: 'background', paint: {} }] });
+      }
+      if (cancelled || !mapContainerRef.current) return;
+
+      created = new maplibregl.Map({
+        container: mapContainerRef.current,
+        style,
+        center: WORLD_VIEW.center,
+        zoom: WORLD_VIEW.zoom,
+        attributionControl: { compact: true },
+        maxPitch: 60,
+      });
+
+      created.on('click', (e) => {
+        // Clicks on a pin or popup are handled by those elements
+        if (e.originalEvent?.target?.closest?.('.gaggle-marker, .maplibregl-popup')) return;
+        startPinRef.current({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+      });
+
+      resizeObserver = new ResizeObserver(() => created.resize());
+      resizeObserver.observe(mapContainerRef.current);
+
+      created.once('load', () => { if (!cancelled) setMap(created); });
+    })();
+
+    return () => {
+      cancelled = true;
+      resizeObserver?.disconnect();
+      created?.remove();
+    };
+  }, []);
+
+  // Fly from the whole globe down to where the flock has been
+  const flyToFlock = (instant = false) => {
+    if (!map) return;
+    if (mappablePlaces.length === 0) {
+      map.flyTo({ ...HOME_VIEW, duration: instant ? 0 : 2200, essential: true });
+      return;
+    }
+    const bounds = new maplibregl.LngLatBounds();
+    mappablePlaces.forEach((p) => bounds.extend([p.lng, p.lat]));
+    map.fitBounds(bounds, { padding: 80, maxZoom: 16, duration: instant ? 0 : 2200, essential: true });
+  };
+
+  // First load: once the map and the places are both ready, fly in
+  const flewInRef = useRef(false);
+  useEffect(() => {
+    if (!map || flewInRef.current) return;
+    if (focusedPlace) return; // the focus effect below handles this case
+    flewInRef.current = true;
+    const timer = setTimeout(() => flyToFlock(), 400);
+    return () => clearTimeout(timer);
+  }, [map, mappablePlaces.length]);
+
+  // Opening a place (from Places, search, or tapping its pin) centers on it
+  useEffect(() => {
+    if (!focusedPlace) return;
+    setPin(null);
+    if (!map || focusedPlace.lat == null) return;
+    flewInRef.current = true;
+    map.flyTo({
+      center: [focusedPlace.lng, focusedPlace.lat],
+      zoom: Math.max(map.getZoom(), 16),
+      duration: 1600,
+      essential: true,
+    });
+  }, [map, focusedPlace?.dbId, focusedPlace?.id]);
+
+  const handleLocateMe = () => {
+    if (!navigator.geolocation) return;
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLocating(false);
+        const here = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        map?.flyTo({ center: [here.lng, here.lat], zoom: 16.5, duration: 1800, essential: true });
+        startPinAt(here);
+      },
+      () => setLocating(false),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   };
 
   const handleFormChange = (field, value) => {
@@ -2389,10 +2491,8 @@ function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFoc
     if (!pin) return;
     const savedPlace = {
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-      relX: pin.relX, relY: pin.relY,
-      pixelX: pin.pixelX, pixelY: pin.pixelY,
-      relXPercent: `${(pin.relX * 100).toFixed(1)}%`,
-      relYPercent: `${(pin.relY * 100).toFixed(1)}%`,
+      lat: pin.lat,
+      lng: pin.lng,
       name: formState.name,
       review: formState.review,
       people: formState.people,
@@ -2416,31 +2516,6 @@ function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFoc
   const handleCloseFocusedPlace = () => {
     if (onFocusPlace) onFocusPlace(null);
   };
-
-  const getPinStyle = (targetPin) => {
-    const point = getScreenPoint(targetPin);
-    if (!point) return {};
-    return { left: `${point.x}px`, top: `${point.y}px` };
-  };
-
-  const getPopupStyle = (targetPin) => {
-    const point = getScreenPoint(targetPin);
-    if (!point || !containerRef.current) return {};
-    const container = containerRef.current.getBoundingClientRect();
-    const popupWidth = Math.min(220, container.width * 0.55);
-    const gap = 14;
-    let left = point.x + gap;
-    if (left + popupWidth > container.width - 12) left = point.x - popupWidth - gap;
-    left = Math.max(12, Math.min(left, container.width - popupWidth - 12));
-    let top = point.y - 110;
-    top = Math.max(12, Math.min(top, container.height - 140));
-    return { left: `${left}px`, top: `${top}px`, width: `${popupWidth}px` };
-  };
-
-  const draftPinStyle   = useMemo(() => getPinStyle(pin),          [pin, scale, offset]);
-  const savedPopupStyle = useMemo(() => getPopupStyle(displayPlace),[displayPlace, scale, offset]);
-
-  const detailOpen = Boolean(displayPlace);
 
   return (
     <div className={`map-layout ${panelOpen || detailOpen ? 'panel-open' : ''}`}>
@@ -2595,121 +2670,82 @@ function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFoc
       </aside>
 
       <div className={`map-stage ${panelOpen ? 'shifted' : ''}`}>
-        <div
-          className="zoomable-map"
-          ref={containerRef}
-          onWheel={handleWheel}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={stopDragging}
-          onMouseLeave={stopDragging}
-          onClick={handleClick}
-        >
-          <img
-            className="zoomable-map-image"
-            src={src}
-            alt={alt}
-            draggable="false"
-            style={{
-              transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-              transformOrigin: 'top left',
-              cursor: dragging ? 'grabbing' : 'grab',
-            }}
-          />
+        <div className="zoomable-map globe-map">
+          <div ref={mapContainerRef} className="globe-canvas" />
 
-          {/* All saved place icons */}
-          {savedPlaces.map((place) => {
-            const pointStyle = getPinStyle(place);
+          {/* Saved places */}
+          {map && mappablePlaces.map((place) => {
             const isSelected = (displayPlace?.dbId || displayPlace?.id) === (place.dbId || place.id);
-            if (!pointStyle?.left || !pointStyle?.top) return null;
             return (
-              <button
-                key={place.dbId || place.id}
-                type="button"
-                style={{
-                  ...pointStyle,
-                  position: 'absolute',
-                  transform: isSelected ? 'translate(-50%, -100%) scale(1.08)' : 'translate(-50%, -100%)',
-                  padding: 0, border: 'none', background: 'transparent', boxShadow: 'none',
-                  display: 'grid', placeItems: 'center',
-                  zIndex: isSelected ? 4 : 2,
-                }}
-                onClick={(e) => { e.stopPropagation(); if (onFocusPlace) onFocusPlace(place); }}
-                onMouseDown={(e) => e.stopPropagation()}
-                aria-label={`Open ${place.name || 'saved place'}`}
-                title={place.name || 'Saved place'}
-              >
-                <PlaceTypeIcon placeType={place.placeType} className="map-place-icon" />
-              </button>
+              <MapMarker key={place.dbId || place.id} map={map} lat={place.lat} lng={place.lng} raised={isSelected}>
+                <button
+                  type="button"
+                  className={`globe-place-button ${isSelected ? 'selected' : ''}`}
+                  onClick={(e) => { e.stopPropagation(); if (onFocusPlace) onFocusPlace(place); }}
+                  aria-label={`Open ${place.name || 'saved place'}`}
+                  title={place.name || 'Saved place'}
+                >
+                  <PlaceTypeIcon placeType={place.placeType} className="globe-place-icon" />
+                </button>
+              </MapMarker>
             );
           })}
 
-          {/* Small popup bubble anchored to the selected icon */}
-          {displayPlace && savedPopupStyle?.left && savedPopupStyle?.top && (
-            <div
-              className="map-place-popup"
-              style={savedPopupStyle}
-              onClick={(e) => e.stopPropagation()}
-              onMouseDown={(e) => e.stopPropagation()}
-            >
-              <div className="map-place-popup-head">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <PlaceTypeIcon placeType={displayPlace.placeType} size={28} />
-                  <div>
-                    <p className="map-place-popup-kicker">
-                      {placeTypeOptions.find((o) => o.value === displayPlace.placeType)?.label ?? 'Place'}
-                    </p>
-                    <h4>{displayPlace.name || 'Untitled place'}</h4>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="map-place-popup-close"
-                  onClick={handleCloseFocusedPlace}
-                  aria-label="Close popup"
-                >
-                  ×
-                </button>
+          {/* Place being added */}
+          {map && pin && (
+            <MapMarker map={map} lat={pin.lat} lng={pin.lng} raised>
+              <div className="globe-place-button draft">
+                <PlaceTypeIcon placeType={formState.placeType} className="globe-place-icon" />
               </div>
-
-              <div className="map-place-popup-meta">
-                <span>{displayPlace.rating ? `${displayPlace.rating}/5` : 'No rating'}</span>
-              </div>
-
-              {displayPlace.people?.length > 0 && (
-                <div className="map-popup-people-row">
-                  {displayPlace.people.map((personUiName) => {
-                    const goose = flockMembers.find((g) => g.name === personUiName);
-                    if (!goose) return null;
-                    return (
-                      <div key={personUiName} className="map-popup-person-chip" title={personUiName}>
-                        <div className="map-popup-person-avatar">
-                          <GooseIcon goose={goose} className="map-popup-person-art" />
-                        </div>
-                        <span className="map-popup-person-name">{personUiName}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-
-            </div>
+            </MapMarker>
           )}
 
-          {/* Draft pin icon */}
-          {pin && draftPinStyle?.left && draftPinStyle?.top && (
-            <div
-              style={{
-                ...draftPinStyle,
-                position: 'absolute',
-                transform: 'translate(-50%, -100%)',
-                padding: 0, border: 'none', background: 'transparent', boxShadow: 'none',
-                display: 'grid', placeItems: 'center', zIndex: 5,
-              }}
-            >
-              <PlaceTypeIcon placeType={formState.placeType} className="map-place-icon" />
-            </div>
+          {/* Small popup bubble above the selected place */}
+          {map && displayPlace && displayPlace.lat != null && (
+            <MapPopup map={map} lat={displayPlace.lat} lng={displayPlace.lng}>
+              <div className="map-place-popup globe-popup">
+                <div className="map-place-popup-head">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <PlaceTypeIcon placeType={displayPlace.placeType} size={28} />
+                    <div>
+                      <p className="map-place-popup-kicker">
+                        {placeTypeOptions.find((o) => o.value === displayPlace.placeType)?.label ?? 'Place'}
+                      </p>
+                      <h4>{displayPlace.name || 'Untitled place'}</h4>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="map-place-popup-close"
+                    onClick={handleCloseFocusedPlace}
+                    aria-label="Close popup"
+                  >
+                    ×
+                  </button>
+                </div>
+
+                <div className="map-place-popup-meta">
+                  <span>{displayPlace.rating ? `${displayPlace.rating}/5` : 'No rating'}</span>
+                </div>
+
+                {displayPlace.people?.length > 0 && (
+                  <div className="map-popup-people-row">
+                    {displayPlace.people.map((personUiName) => {
+                      const goose = flockMembers.find((g) => g.name === personUiName);
+                      if (!goose) return null;
+                      return (
+                        <div key={personUiName} className="map-popup-person-chip" title={personUiName}>
+                          <div className="map-popup-person-avatar">
+                            <GooseIcon goose={goose} className="map-popup-person-art" />
+                          </div>
+                          <span className="map-popup-person-name">{personUiName}</span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </MapPopup>
           )}
 
           {typeFilter && (
@@ -2720,7 +2756,6 @@ function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFoc
                 type="button"
                 className="map-filter-clear"
                 onClick={(e) => { e.stopPropagation(); onClearFilter(); }}
-                onMouseDown={(e) => e.stopPropagation()}
                 aria-label="Clear filter"
               >
                 ×
@@ -2728,12 +2763,36 @@ function ZoomableMap({ src, alt, onSavePlace, onUpdatePlace, focusedPlace, onFoc
             </div>
           )}
 
-          
+          {!map && !mapError && <div className="globe-status">Loading the globe…</div>}
+          {mapError && <div className="globe-status error">{mapError}</div>}
+
+          {!pin && map && (
+            <div className="globe-hint">Tap anywhere on the globe to add a place</div>
+          )}
 
           <div className="zoom-controls">
-            <button type="button" className="zoom-button" onClick={() => applyZoom(0.2)}>+</button>
-            <button type="button" className="zoom-button" onClick={() => applyZoom(-0.2)}>−</button>
-            <button type="button" className="zoom-button zoom-reset-small" onClick={resetView}>R</button>
+            <button type="button" className="zoom-button" onClick={() => map?.zoomIn()} title="Zoom in">+</button>
+            <button type="button" className="zoom-button" onClick={() => map?.zoomOut()} title="Zoom out">−</button>
+            <button type="button" className="zoom-button" onClick={() => flyToFlock()} title="Our places">🪿</button>
+            <button
+              type="button"
+              className="zoom-button"
+              onClick={() => map?.flyTo({ ...WORLD_VIEW, duration: 1800, essential: true })}
+              title="Whole world"
+            >
+              🌍
+            </button>
+            {'geolocation' in navigator && (
+              <button
+                type="button"
+                className="zoom-button"
+                onClick={handleLocateMe}
+                disabled={locating || !map}
+                title="Add a place where I am"
+              >
+                {locating ? '…' : '📍'}
+              </button>
+            )}
           </div>
         </div>
       </div>
