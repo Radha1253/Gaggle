@@ -904,6 +904,241 @@ function FlockPickerScreen({ currentUser, onPicked, onCancel, cancelLabel }) {
   );
 }
 
+// ─── Guide goose: first-time tour + corner helper ───────────────────────────
+const GUIDE_GOOSE_ART = gooseFourArt; // swap for your own guide drawing later
+
+// Each step: which tab to show, what to spotlight (CSS selector), and what to say.
+// A step whose target isn't on screen falls back to a centered bubble.
+const TOUR_STEPS = [
+  {
+    tab: 'Map',
+    target: '.globe-map',
+    title: 'Welcome to your flock’s world!',
+    text: 'Spin the globe, zoom in, and tap anywhere to add a place your flock went.',
+  },
+  {
+    tab: 'Map',
+    target: '.place-search',
+    title: 'Know where you went?',
+    text: 'Search it here and I’ll drop the pin for you, name and all.',
+  },
+  {
+    tab: 'Map',
+    target: 'button[title="Set my home"]',
+    title: 'Give your goose a home',
+    text: 'Your goose waits here. Tag friends in “Who was there” and their geese waddle over to the place.',
+  },
+  {
+    tab: 'Map',
+    target: '.menu-toggle',
+    title: 'Everything else lives here',
+    text: 'Browse Places, check Points, watch your Wrapped, or switch flocks.',
+  },
+  {
+    tab: 'Home',
+    target: '.home-invite',
+    title: 'Bring your friends',
+    text: 'Share this code so they can join your flock. Tap it to copy.',
+  },
+];
+
+// Tips for the corner helper, by tab
+const HELP_TIPS = {
+  Home: [
+    'Tap your invite code to copy it and send it to friends.',
+    'Hover over the geese at the top to see everyone in your flock.',
+    'Use the menu to switch between flocks.',
+  ],
+  Map: [
+    'Tap anywhere on the globe to add a place.',
+    'Search a place to drop a pin there with its name filled in.',
+    'Tap a pin to see it. The friends who went waddle over.',
+    '🏠 sets your goose’s home. 📍 adds a place where you’re standing.',
+    '🪿 flies to your flock’s places. 🌍 shows the whole world.',
+    'Tap a country’s short code to see its full name.',
+  ],
+  Places: [
+    'Every place your flock has logged lives here.',
+    'Tap a place to open it on the map.',
+  ],
+  Points: [
+    'Adding a place earns 10 points. Being tagged at one earns 5.',
+  ],
+  Wrapped: [
+    'A look back at everywhere your flock has been, in order.',
+  ],
+};
+
+const tourSeenKey = (userId) => `gaggle_tour_seen_${userId || 'guest'}`;
+function hasSeenTour(userId) {
+  try { return localStorage.getItem(tourSeenKey(userId)) === '1'; } catch { return false; }
+}
+function markTourSeen(userId) {
+  try { localStorage.setItem(tourSeenKey(userId), '1'); } catch { /* storage unavailable */ }
+}
+
+function GuideTour({ onShowTab, onFinish }) {
+  const [index, setIndex] = useState(0);
+  const [rect, setRect] = useState(null);       // spotlight box, or null for centered
+  const [moving, setMoving] = useState(false);  // goose waddles while the bubble moves
+  const step = TOUR_STEPS[index];
+  const last = index === TOUR_STEPS.length - 1;
+
+  // Show the right tab, then find the target and keep tracking it
+  useEffect(() => {
+    onShowTab(step.tab);
+    setMoving(true);
+    const stopMoving = setTimeout(() => setMoving(false), 650);
+
+    let tries = 0;
+    let timer;
+    const measure = () => {
+      const el = document.querySelector(step.target);
+      if (el) {
+        const r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          setRect({ top: r.top, left: r.left, width: r.width, height: r.height });
+        }
+      } else if (tries > 12) {
+        setRect(null);
+      }
+      tries += 1;
+      timer = setTimeout(measure, tries < 12 ? 120 : 400);
+    };
+    measure();
+    return () => { clearTimeout(timer); clearTimeout(stopMoving); };
+  }, [index]);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'Escape') onFinish();
+      if (e.key === 'ArrowRight') setIndex((i) => Math.min(i + 1, TOUR_STEPS.length - 1));
+      if (e.key === 'ArrowLeft') setIndex((i) => Math.max(i - 1, 0));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onFinish]);
+
+  // Where the bubble goes: under the target, above it, or inside a big one
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const bubbleW = Math.min(340, vw - 24);
+  const bubbleH = 170;
+  const pad = 8;
+  let bubbleTop;
+  let bubbleLeft;
+  if (!rect) {
+    bubbleTop = vh / 2 - bubbleH / 2;
+    bubbleLeft = vw / 2 - bubbleW / 2;
+  } else if (rect.height > vh * 0.45) {
+    bubbleTop = rect.top + rect.height / 2 - bubbleH / 2;
+    bubbleLeft = rect.left + rect.width / 2 - bubbleW / 2;
+  } else if (rect.top + rect.height + pad + bubbleH + 16 < vh) {
+    bubbleTop = rect.top + rect.height + pad + 14;
+    bubbleLeft = rect.left + rect.width / 2 - bubbleW / 2;
+  } else {
+    bubbleTop = rect.top - pad - bubbleH - 14;
+    bubbleLeft = rect.left + rect.width / 2 - bubbleW / 2;
+  }
+  bubbleLeft = Math.max(12, Math.min(bubbleLeft, vw - bubbleW - 12));
+  bubbleTop = Math.max(12, Math.min(bubbleTop, vh - bubbleH - 12));
+
+  return createPortal(
+    <div className="guide-tour" role="dialog" aria-modal="true" aria-label="Gaggle tour">
+      {/* Dim everything except the spotlight */}
+      {rect ? (
+        <div
+          className="guide-spotlight"
+          style={{
+            top: rect.top - pad,
+            left: rect.left - pad,
+            width: rect.width + pad * 2,
+            height: rect.height + pad * 2,
+          }}
+        />
+      ) : (
+        <div className="guide-dim" />
+      )}
+
+      <div className="guide-bubble-wrap" style={{ top: bubbleTop, left: bubbleLeft, width: bubbleW }}>
+        <img
+          src={GUIDE_GOOSE_ART}
+          alt=""
+          className={`guide-goose ${moving ? 'waddling' : ''}`}
+          draggable="false"
+        />
+        <div className="guide-bubble">
+          <p className="guide-step-count">{index + 1} of {TOUR_STEPS.length}</p>
+          <h4>{step.title}</h4>
+          <p>{step.text}</p>
+          <div className="guide-actions">
+            <button type="button" className="guide-skip" onClick={onFinish}>Skip</button>
+            <div className="guide-nav">
+              {index > 0 && (
+                <button type="button" className="guide-back" onClick={() => setIndex(index - 1)}>Back</button>
+              )}
+              <button
+                type="button"
+                className="guide-next"
+                onClick={() => (last ? onFinish() : setIndex(index + 1))}
+                autoFocus
+              >
+                {last ? 'Let’s go!' : 'Next'}
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function GuideHelper({ activeTab, onReplayTour }) {
+  const [open, setOpen] = useState(false);
+  const boxRef = useRef(null);
+  const tips = HELP_TIPS[activeTab] || HELP_TIPS.Home;
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, [open]);
+
+  return (
+    <div className="guide-helper" ref={boxRef}>
+      <button
+        type="button"
+        className={`guide-helper-button ${open ? 'open' : ''}`}
+        onClick={() => setOpen((v) => !v)}
+        aria-label="Help"
+        aria-expanded={open}
+        title="Need help?"
+      >
+        <img src={GUIDE_GOOSE_ART} alt="" draggable="false" />
+        <span className="guide-helper-q" aria-hidden="true">?</span>
+      </button>
+
+      {open && (
+        <div className="guide-helper-panel">
+          <p className="guide-helper-title">Tips for {activeTab}</p>
+          <ul>
+            {tips.map((tip) => <li key={tip}>{tip}</li>)}
+          </ul>
+          <button
+            type="button"
+            className="guide-helper-replay"
+            onClick={() => { setOpen(false); onReplayTour(); }}
+          >
+            Replay the tour
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function App() {
   // 'loading' → 'signin' → 'app'
   // Order: signin → loading → app
@@ -912,6 +1147,26 @@ export default function App() {
   const [appScreen, setAppScreen] = useState('checking');
   const [currentUser, setCurrentUser] = useState(null);
   const handleLoadingDone = useCallback(() => setAppScreen('app'), []);
+  // First-time tour: starts once per account per device, replayable from the helper
+  const [tourOpen, setTourOpen] = useState(false);
+  useEffect(() => {
+    if (appScreen !== 'app' || !currentUser?.user?.id) return;
+    if (hasSeenTour(currentUser.user.id)) return;
+    const t = setTimeout(() => setTourOpen(true), 900);
+    return () => clearTimeout(t);
+  }, [appScreen, currentUser?.user?.id]);
+
+  const handleFinishTour = useCallback(() => {
+    markTourSeen(currentUser?.user?.id);
+    setTourOpen(false);
+  }, [currentUser?.user?.id]);
+
+  const handleTourShowTab = useCallback((tab) => {
+    setMenuOpen(false);
+    setSelectedPlace(null);
+    setActiveTab(tab);
+  }, []);
+
   // Where the flock picker was opened from: 'login' (then play the loading
   // screen) or 'menu' (go straight back into the app).
   const [pickerFrom, setPickerFrom] = useState('login');
@@ -1416,6 +1671,9 @@ export default function App() {
           </div>
         </div>
 
+        <div className="topbar-actions">
+        <GuideHelper activeTab={activeTab} onReplayTour={() => setTourOpen(true)} />
+
         <div className="menu-wrapper">
           <button
             type="button"
@@ -1448,7 +1706,10 @@ export default function App() {
             </nav>
           )}
         </div>
+        </div>
       </header>
+
+      {tourOpen && <GuideTour onShowTab={handleTourShowTab} onFinish={handleFinishTour} />}
 
       <main className="main-stage">
         {activeTab === 'Home' ? (
