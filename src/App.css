@@ -2883,3 +2883,80 @@ body {
   background: #c89a7d;
   color: #fff;
 }
+
+/* ── Place search (results open upward from the bottom bar) ── */
+.place-search-results {
+  position: absolute;
+  left: 8px;
+  right: 58px;
+  bottom: calc(100% - 2px);
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 18px;
+  background: rgba(255, 253, 252, 0.98);
+  box-shadow: 0 12px 30px rgba(60, 40, 36, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.place-search-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.place-search-option.active {
+  background: #f8ebe4;
+}
+
+.place-search-pin {
+  width: 26px;
+  text-align: center;
+  font-size: 1.1rem;
+  flex-shrink: 0;
+}
+
+.place-search-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.place-search-text strong {
+  color: #6d5347;
+  font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place-search-text span {
+  color: #b08979;
+  font-size: 0.76rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place-search-note {
+  padding: 8px 10px;
+  color: #b08979;
+  font-size: 0.82rem;
+}
+
+.place-search-credit {
+  padding: 4px 10px 2px;
+  color: #c4ab9f;
+  font-size: 0.66rem;
+  text-align: right;
+}

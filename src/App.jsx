@@ -93,8 +93,24 @@ function RatingIcon({ item, className = '' }) {
   return <span className={className}>★</span>;
 }
 
+// A plain map pin, used until someone picks a place type
+const genericPinArt = 'data:image/svg+xml;utf8,' + encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+  + '<ellipse cx="32" cy="60" rx="9" ry="2.6" fill="rgba(0,0,0,0.25)"/>'
+  + '<path d="M32 59C32 59 14 38.5 14 25a18 18 0 0 1 36 0C50 38.5 32 59 32 59Z" fill="#c89a7d" stroke="#fff7f2" stroke-width="3"/>'
+  + '<circle cx="32" cy="25" r="7" fill="#fff7f2"/>'
+  + '</svg>'
+);
+const genericPlaceType = { value: null, label: 'Place', art: genericPinArt };
+
+// Look up a place type; no type yet → the plain pin
+function getPlaceType(value) {
+  if (!value) return genericPlaceType;
+  return placeTypeOptions.find((item) => item.value === value) || placeTypeOptions[0];
+}
+
 function PlaceTypeIcon({ placeType, className = '', size }) {
-  const match = placeTypeOptions.find((item) => item.value === placeType) || placeTypeOptions[0];
+  const match = getPlaceType(placeType);
 
   const dim = size ? (typeof size === 'number' ? `${size}px` : size) : '100%';
 
@@ -930,7 +946,6 @@ export default function App() {
   }, []);
 
   const [menuOpen, setMenuOpen] = useState(false);
-  const [searchText, setSearchText] = useState('');
   const [activeTab, setActiveTab] = useState('Home');
   const [savedPlaces, setSavedPlaces] = useState([]);
   const [selectedPlace, setSelectedPlace] = useState(null);
@@ -1141,7 +1156,7 @@ export default function App() {
           url: urlByPath[photo.path],
         })),
       fileName: '',
-      placeType: place.place_type || 'cafe',
+      placeType: place.place_type || null,
     }));
 
     setSavedPlaces(normalizedPlaces);
@@ -1192,7 +1207,7 @@ export default function App() {
           lat: placeData.lat,
           lng: placeData.lng,
           photo_count: placeData.photos?.length || 0,
-          place_type: placeData.placeType || 'cafe',
+          place_type: placeData.placeType || null,
           created_by_goose_id: creatorId,
           flock_id: flockId,
         })
@@ -1236,7 +1251,7 @@ export default function App() {
         people: placeData.people?.includes(creatorName)
           ? placeData.people
           : [...(placeData.people || []), creatorName],
-        placeType: placeData.placeType || 'cafe',
+        placeType: placeData.placeType || null,
       };
 
       setSavedPlaces((prev) => [savedPlaceWithDbId, ...prev]);
@@ -1338,49 +1353,6 @@ export default function App() {
 
   const handleFocusPlace = (place) => {
     setSelectedPlace(place);
-  };
-
-  const handleSearchPlace = (e) => {
-    e.preventDefault();
-
-    const query = searchText.trim().toLowerCase();
-    if (!query) return;
-
-    // Check if the query matches a place type label or value
-    const typeMatch = placeTypeOptions.find(
-      (opt) => opt.label.toLowerCase().includes(query) || opt.value.toLowerCase().includes(query)
-    );
-
-    if (typeMatch) {
-      // Filter the map to only show that type
-      setTypeFilter(typeMatch.value);
-      setSelectedPlace(null);
-      setDbMessage('');
-      setActiveTab('Map');
-      setMenuOpen(false);
-      setSearchText('');
-      return;
-    }
-
-    // Otherwise find the first matching place by name / review / people
-    setTypeFilter(null);
-    const matchedPlace = savedPlaces.find((place) => {
-      const name = (place.name || '').toLowerCase();
-      const review = (place.review || '').toLowerCase();
-      const people = (place.people || []).join(' ').toLowerCase();
-      return name.includes(query) || review.includes(query) || people.includes(query);
-    });
-
-    if (!matchedPlace) {
-      setDbMessage(`No saved place found for "${searchText}".`);
-      return;
-    }
-
-    setDbMessage('');
-    setSelectedPlace(matchedPlace);
-    setActiveTab('Map');
-    setMenuOpen(false);
-    setSearchText('');
   };
 
   if (appScreen === 'checking') return null;
@@ -1630,29 +1602,7 @@ export default function App() {
                 onClearFilter={() => setTypeFilter(null)}
                 flockMembers={displayFlock}
                 onSetHome={handleSetHome}
-                searchBar={
-                <form className="map-search-form" onSubmit={handleSearchPlace}>
-                  <input
-                    type="text"
-                    className="map-search-input"
-                    placeholder="Search"
-                    value={searchText}
-                    onChange={(e) => setSearchText(e.target.value)}
-                  />
-                  <button type="submit" className="map-search-button" aria-label="Search">
-                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                      <path
-                        d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0a7 7 0 0 1 14 0Z"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  </button>
-                </form>
-                }
+                onFilterType={(type) => { setSelectedPlace(null); setTypeFilter(type); }}
               />
 
             </div>
@@ -2030,6 +1980,213 @@ function WalkingGoose({ map, goose, target, offset = [0, 0] }) {
   );
 }
 
+// Free OpenStreetMap place search (Photon by komoot). Fair use: we only
+// search after typing pauses, cancel stale requests and cache answers.
+const PLACE_SEARCH_URL = 'https://photon.komoot.io/api/';
+const placeSearchCache = new Map();
+
+// How close to zoom for each kind of result
+function zoomForResult(props) {
+  const t = props.type;
+  if (t === 'country') return 4.5;
+  if (t === 'state') return 6.5;
+  if (t === 'county' || t === 'district') return 9;
+  if (t === 'city' || t === 'town') return 12;
+  if (t === 'village' || t === 'locality') return 13.5;
+  if (t === 'street') return 16;
+  return 17;
+}
+
+function describeResult(props) {
+  const parts = [props.street && props.housenumber ? `${props.housenumber} ${props.street}` : props.street,
+    props.city || props.county, props.state, props.country];
+  return [...new Set(parts.filter(Boolean))].filter((p) => p !== props.name).join(', ');
+}
+
+function PlaceSearch({ map, savedPlaces = [], onPickPlace, onOpenSaved, onFilterType }) {
+  const [text, setText] = useState('');
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const boxRef = useRef(null);
+
+  const query = text.trim();
+
+  // Your flock's places that match, shown first
+  const savedMatches = useMemo(() => {
+    if (query.length < 2) return [];
+    const q = query.toLowerCase();
+    return savedPlaces
+      .filter((p) => (p.name || '').toLowerCase().includes(q))
+      .slice(0, 3);
+  }, [query, savedPlaces]);
+
+  // "Cafe" / "Food" / "Park" / "Work" → offer to show only that type
+  const typeMatch = useMemo(() => {
+    if (query.length < 3) return null;
+    const q = query.toLowerCase();
+    return placeTypeOptions.find((o) => o.label.toLowerCase().startsWith(q) || o.value.startsWith(q)) || null;
+  }, [query]);
+
+  // World search, after a short pause in typing
+  useEffect(() => {
+    if (query.length < 3) { setResults([]); setLoading(false); return; }
+
+    const center = map?.getCenter();
+    const zoom = map?.getZoom() ?? 0;
+    const bias = center && zoom > 3 ? `&lat=${center.lat.toFixed(3)}&lon=${center.lng.toFixed(3)}` : '';
+    const url = `${PLACE_SEARCH_URL}?q=${encodeURIComponent(query)}&limit=6&lang=en${bias}`;
+
+    if (placeSearchCache.has(url)) { setResults(placeSearchCache.get(url)); setLoading(false); return; }
+
+    const controller = new AbortController();
+    setLoading(true);
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        if (!res.ok) throw new Error(`search ${res.status}`);
+        const data = await res.json();
+        const seen = new Set();
+        const list = (data.features || []).map((f) => {
+          const [lng, lat] = f.geometry.coordinates;
+          const props = f.properties || {};
+          const name = props.name || [props.housenumber, props.street].filter(Boolean).join(' ') || props.city || 'Unnamed place';
+          return { key: `${props.osm_type}${props.osm_id}`, lat, lng, name, detail: describeResult({ ...props, name }), zoom: zoomForResult(props) };
+        }).filter((r) => {
+          const k = `${r.name}|${r.detail}`;
+          if (seen.has(k)) return false;
+          seen.add(k);
+          return true;
+        });
+        placeSearchCache.set(url, list);
+        setResults(list);
+      } catch (err) {
+        if (err.name !== 'AbortError') setResults([]);
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, 350);
+
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [query]);
+
+  // One flat list for arrow keys: type filter, saved places, then the world
+  const options = [
+    ...(typeMatch && onFilterType ? [{ kind: 'type', key: `type-${typeMatch.value}`, item: typeMatch }] : []),
+    ...savedMatches.map((p) => ({ kind: 'saved', key: `saved-${p.dbId || p.id}`, item: p })),
+    ...results.map((r) => ({ kind: 'world', key: `world-${r.key}`, item: r })),
+  ];
+
+  useEffect(() => { setActive(0); }, [query, results.length, savedMatches.length]);
+
+  // Close when tapping elsewhere
+  useEffect(() => {
+    const onDown = (e) => { if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false); };
+    document.addEventListener('pointerdown', onDown);
+    return () => document.removeEventListener('pointerdown', onDown);
+  }, []);
+
+  const choose = (option) => {
+    if (!option) return;
+    if (option.kind === 'type') onFilterType(option.item.value);
+    else if (option.kind === 'saved') onOpenSaved(option.item);
+    else onPickPlace(option.item);
+    setText('');
+    setResults([]);
+    setOpen(false);
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); setActive((i) => Math.min(i + 1, options.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((i) => Math.max(i - 1, 0)); }
+    else if (e.key === 'Escape') setOpen(false);
+  };
+
+  const showList = open && query.length >= 2 && (options.length > 0 || loading || query.length >= 3);
+
+  return (
+    <form
+      ref={boxRef}
+      className="map-search-form place-search"
+      onSubmit={(e) => { e.preventDefault(); choose(options[active]); }}
+    >
+      {showList && (
+        <div className="place-search-results" role="listbox">
+          {options.map((option, i) => (
+            <button
+              key={option.key}
+              type="button"
+              role="option"
+              aria-selected={i === active}
+              className={`place-search-option ${i === active ? 'active' : ''}`}
+              onMouseEnter={() => setActive(i)}
+              onClick={() => choose(option)}
+            >
+              {option.kind === 'type' && (
+                <>
+                  <PlaceTypeIcon placeType={option.item.value} size={26} />
+                  <span className="place-search-text">
+                    <strong>Show only {option.item.label} places</strong>
+                    <span>Filter the map</span>
+                  </span>
+                </>
+              )}
+              {option.kind === 'saved' && (
+                <>
+                  <PlaceTypeIcon placeType={option.item.placeType} size={26} />
+                  <span className="place-search-text">
+                    <strong>{option.item.name || 'Untitled place'}</strong>
+                    <span>Your flock's place</span>
+                  </span>
+                </>
+              )}
+              {option.kind === 'world' && (
+                <>
+                  <span className="place-search-pin" aria-hidden="true">📍</span>
+                  <span className="place-search-text">
+                    <strong>{option.item.name}</strong>
+                    {option.item.detail && <span>{option.item.detail}</span>}
+                  </span>
+                </>
+              )}
+            </button>
+          ))}
+          {loading && <div className="place-search-note">Searching…</div>}
+          {!loading && options.length === 0 && query.length >= 3 && (
+            <div className="place-search-note">No places found</div>
+          )}
+          <div className="place-search-credit">Search © OpenStreetMap · Photon</div>
+        </div>
+      )}
+
+      <input
+        type="text"
+        className="map-search-input"
+        placeholder="Search a place to pin"
+        value={text}
+        onChange={(e) => { setText(e.target.value); setOpen(true); }}
+        onFocus={() => setOpen(true)}
+        onKeyDown={onKeyDown}
+        aria-label="Search for a place to pin"
+        autoComplete="off"
+      />
+      <button type="submit" className="map-search-button" aria-label="Search">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+          <path
+            d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0a7 7 0 0 1 14 0Z"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </button>
+    </form>
+  );
+}
+
 // ─── MapWrapped ────────────────────────────────────────────────────────────
 function MapWrapped({ savedPlaces = [] }) {
   const containerRef = useRef(null);
@@ -2211,7 +2368,7 @@ function MapWrapped({ savedPlaces = [] }) {
           const x   = pts[i].x;
           const y   = pts[i].y;
           const dt  = getDot(i, places.length);
-          const art = (placeTypeOptions.find((o) => o.value === place.placeType) || placeTypeOptions[0]).art;
+          const art = getPlaceType(place.placeType).art;
           const raw = place.name || 'Untitled';
           const lbl = raw.length > 16 ? raw.slice(0, 15) + '…' : raw;
           const lblW = Math.max(lbl.length * 6.6 + 16, 40);
@@ -2284,7 +2441,7 @@ function PlaceDetailPanel({ place, onClose, onUpdatePlace, flockMembers = [] }) 
 
   if (!place) return null;
 
-  const match = placeTypeOptions.find((item) => item.value === place.placeType) || placeTypeOptions[0];
+  const match = getPlaceType(place.placeType);
   const activePhoto = place.photos?.length > 0
     ? place.photos[Math.min(galleryIndex, place.photos.length - 1)]
     : null;
@@ -2450,7 +2607,7 @@ function PlaceDetailPanel({ place, onClose, onUpdatePlace, flockMembers = [] }) 
 
 
 // ─── ZoomableMap ──────────────────────────────────────────────────────────────
-function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, savedPlaces = [], typeFilter, onClearFilter, flockMembers = [], searchBar = null, onSetHome }) {
+function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, savedPlaces = [], typeFilter, onClearFilter, flockMembers = [], onSetHome, onFilterType }) {
   const mapContainerRef = useRef(null);
   const fileInputRef = useRef(null);
   const [map, setMap] = useState(null);
@@ -2466,7 +2623,7 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
     photos: [],
     people: [],
     rating: 0,
-    placeType: 'cafe',
+    placeType: null, // plain pin until a type is picked
   };
 
   const [pin, setPin] = useState(null); // { lat, lng } of a place being added
@@ -2497,11 +2654,20 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
   };
 
   // Start a new place at a spot on the globe
-  const startPinAt = ({ lat, lng }) => {
+  const startPinAt = ({ lat, lng }, name = '') => {
     if (onFocusPlace) onFocusPlace(null);
     revokePhotoUrls(formState.photos);
     setPin({ lat, lng });
-    resetDraftForm();
+    setFormState({ ...emptyFormState, name });
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  // Picked a search result: fly there and drop a plain pin with its name filled in
+  const handlePickSearchResult = (result) => {
+    if (!map) return;
+    setHomeMode(false);
+    map.flyTo({ center: [result.lng, result.lat], zoom: result.zoom, duration: 2000, essential: true });
+    startPinAt({ lat: result.lat, lng: result.lng }, result.name);
   };
 
   const saveHomeAt = async (spot) => {
@@ -2737,7 +2903,7 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
       rating: formState.rating,
       photos: formState.photos,
       fileName: formState.photos.length > 0 ? formState.photos.map((p) => p.name).join(', ') : '',
-      placeType: formState.placeType || 'cafe',
+      placeType: formState.placeType || null,
     };
     onSavePlace(savedPlace);
     setPin(null);
@@ -2958,7 +3124,7 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
                     <PlaceTypeIcon placeType={displayPlace.placeType} size={28} />
                     <div>
                       <p className="map-place-popup-kicker">
-                        {placeTypeOptions.find((o) => o.value === displayPlace.placeType)?.label ?? 'Place'}
+                        {getPlaceType(displayPlace.placeType).label}
                       </p>
                       <h4>{displayPlace.name || 'Untitled place'}</h4>
                     </div>
@@ -3047,7 +3213,13 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
           )}
 
           {/* Search sits inside the map so it stays centered on it */}
-          {searchBar}
+          <PlaceSearch
+            map={map}
+            savedPlaces={savedPlaces}
+            onPickPlace={handlePickSearchResult}
+            onOpenSaved={(place) => onFocusPlace && onFocusPlace(place)}
+            onFilterType={onFilterType}
+          />
 
           <div className="zoom-controls">
             <button type="button" className="zoom-button" onClick={() => map?.zoomIn()} title="Zoom in">+</button>
