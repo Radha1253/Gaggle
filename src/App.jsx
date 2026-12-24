@@ -970,6 +970,10 @@ export default function App() {
           ...(isMe ? ['You'] : []),
         ],
         dbId: member.id,
+        isMe,
+        home: member.home_lat != null && member.home_lng != null
+          ? { lat: member.home_lat, lng: member.home_lng }
+          : null,
       };
     });
 
@@ -984,6 +988,8 @@ export default function App() {
         art:   av.art,
         traits: [`Role: ${ro.label}`, `${pts} point${pts === 1 ? '' : 's'}`, 'You'],
         dbId:  currentUser.user.id,
+        isMe:  true,
+        home:  null,
       }];
     }
 
@@ -993,12 +999,24 @@ export default function App() {
   // Fetch all members of the current user's flock
   const fetchFlockMembers = useCallback(async () => {
     if (!currentUser?.flock?.id) return;
+    // Row rules only return you + members of the flock you have open, so no
+    // flock filter here (members who have a different flock open still count).
     const { data, error } = await supabase
       .from('users')
-      .select('id, username, avatar_id, role')
-      .eq('flock_id', currentUser.flock.id);
+      .select('id, username, avatar_id, role, home_lat, home_lng');
     if (!error && data) setFlockMembers(data);
   }, [currentUser]);
+
+  // Save where your goose lives on the globe
+  const handleSetHome = useCallback(async ({ lat, lng }) => {
+    const { error } = await supabase.rpc('set_my_home', { p_lat: lat, p_lng: lng });
+    if (error) {
+      setDbMessage(`Couldn't save your home: ${error.message}`);
+      return false;
+    }
+    await fetchFlockMembers();
+    return true;
+  }, [fetchFlockMembers]);
 
   // New users lookup: username -> user.id (for flock members)
   const userIdByName = useMemo(() => {
@@ -1611,29 +1629,32 @@ export default function App() {
                 typeFilter={typeFilter}
                 onClearFilter={() => setTypeFilter(null)}
                 flockMembers={displayFlock}
+                onSetHome={handleSetHome}
+                searchBar={
+                <form className="map-search-form" onSubmit={handleSearchPlace}>
+                  <input
+                    type="text"
+                    className="map-search-input"
+                    placeholder="Search"
+                    value={searchText}
+                    onChange={(e) => setSearchText(e.target.value)}
+                  />
+                  <button type="submit" className="map-search-button" aria-label="Search">
+                    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                      <path
+                        d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0a7 7 0 0 1 14 0Z"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </button>
+                </form>
+                }
               />
 
-              <form className="map-search-form" onSubmit={handleSearchPlace}>
-                <input
-                  type="text"
-                  className="map-search-input"
-                  placeholder="Search"
-                  value={searchText}
-                  onChange={(e) => setSearchText(e.target.value)}
-                />
-                <button type="submit" className="map-search-button" aria-label="Search">
-                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                    <path
-                      d="M21 21l-4.35-4.35m1.85-5.15a7 7 0 1 1-14 0a7 7 0 0 1 14 0Z"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  </svg>
-                </button>
-              </form>
             </div>
           </section>
         ) : activeTab === 'Points' ? (
@@ -1899,6 +1920,114 @@ function MapPopup({ map, lat, lng, children }) {
   useEffect(() => { popupRef.current?.setLngLat([lng, lat]); }, [lat, lng]);
 
   return createPortal(children, el);
+}
+
+// Distance between two points on Earth, in km
+function distanceKm(a, b) {
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+const FLY_OVER_KM = 150; // farther than this, a goose flies instead of waddling
+
+// One goose on the globe. Give it a target and it waddles (or flies) there.
+function WalkingGoose({ map, goose, target, offset = [0, 0] }) {
+  const [el] = useState(() => {
+    const div = document.createElement('div');
+    div.className = 'gaggle-marker goose-walker-root';
+    return div;
+  });
+  const markerRef = useRef(null);
+  const posRef = useRef(null);       // where the goose is right now
+  const offsetRef = useRef(offset);  // its current pixel offset
+
+  useEffect(() => {
+    const marker = new maplibregl.Marker({ element: el, anchor: 'bottom' });
+    markerRef.current = marker;
+    return () => marker.remove();
+  }, [map]);
+
+  useEffect(() => {
+    const marker = markerRef.current;
+    if (!marker) return;
+
+    // No home and not at a pin: hide (it stays where it was for next time)
+    if (!target) {
+      el.style.visibility = 'hidden';
+      return;
+    }
+    el.style.visibility = 'visible';
+
+    // First appearance: pop in at the target
+    if (!posRef.current) {
+      posRef.current = { ...target };
+      offsetRef.current = offset;
+      marker.setLngLat([target.lng, target.lat]).setOffset(offset).addTo(map);
+      el.classList.add('arriving');
+      const t = setTimeout(() => el.classList.remove('arriving'), 450);
+      return () => clearTimeout(t);
+    }
+
+    const from = { ...posRef.current };
+    const fromOffset = offsetRef.current;
+    const km = distanceKm(from, target);
+    const moved = km > 0.005 || fromOffset[0] !== offset[0] || fromOffset[1] !== offset[1];
+    if (!moved) return;
+
+    const flying = km > FLY_OVER_KM;
+    const duration = flying ? 2400 : Math.min(2200, 900 + 450 * Math.log10(1 + km * 20));
+
+    // Face the way it's heading (on screen)
+    const a = map.project([from.lng, from.lat]);
+    const b = map.project([target.lng, target.lat]);
+    const dx = (b.x + offset[0]) - (a.x + fromOffset[0]);
+    if (Math.abs(dx) > 2) el.classList.toggle('facing-left', dx < 0);
+
+    el.classList.add(flying ? 'flying' : 'walking');
+
+    let dLng = target.lng - from.lng;
+    if (dLng > 180) dLng -= 360;
+    if (dLng < -180) dLng += 360;
+
+    const start = performance.now();
+    let frame;
+    const step = (now) => {
+      const t = Math.min(1, (now - start) / duration);
+      const e = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2; // ease in-out
+      let lng = from.lng + dLng * e;
+      lng = ((lng + 540) % 360) - 180;
+      const lat = from.lat + (target.lat - from.lat) * e;
+      const lift = flying ? Math.sin(Math.PI * t) * 70 : 0;
+      const ox = fromOffset[0] + (offset[0] - fromOffset[0]) * e;
+      const oy = fromOffset[1] + (offset[1] - fromOffset[1]) * e - lift;
+
+      marker.setLngLat([lng, lat]).setOffset([ox, oy]);
+      posRef.current = { lat, lng };
+      offsetRef.current = [ox, fromOffset[1] + (offset[1] - fromOffset[1]) * e];
+
+      if (t < 1) frame = requestAnimationFrame(step);
+      else el.classList.remove('walking', 'flying');
+    };
+    frame = requestAnimationFrame(step);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      el.classList.remove('walking', 'flying');
+    };
+  }, [map, target?.lat, target?.lng, offset[0], offset[1]]);
+
+  return createPortal(
+    <div className="goose-walker" title={goose.name}>
+      <div className="goose-walker-body">
+        <GooseIcon goose={goose} className="goose-walker-art" />
+      </div>
+      <div className="goose-walker-shadow" />
+    </div>,
+    el
+  );
 }
 
 // ─── MapWrapped ────────────────────────────────────────────────────────────
@@ -2321,12 +2450,14 @@ function PlaceDetailPanel({ place, onClose, onUpdatePlace, flockMembers = [] }) 
 
 
 // ─── ZoomableMap ──────────────────────────────────────────────────────────────
-function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, savedPlaces = [], typeFilter, onClearFilter, flockMembers = [] }) {
+function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, savedPlaces = [], typeFilter, onClearFilter, flockMembers = [], searchBar = null, onSetHome }) {
   const mapContainerRef = useRef(null);
   const fileInputRef = useRef(null);
   const [map, setMap] = useState(null);
   const [mapError, setMapError] = useState('');
   const [locating, setLocating] = useState(false);
+  const [homeMode, setHomeMode] = useState(false); // next tap on the globe sets your home
+  const [savingHome, setSavingHome] = useState(false);
 
   const emptyFormState = {
     name: '',
@@ -2373,9 +2504,62 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
     resetDraftForm();
   };
 
+  const saveHomeAt = async (spot) => {
+    if (!onSetHome) return;
+    setSavingHome(true);
+    const ok = await onSetHome(spot);
+    setSavingHome(false);
+    if (ok) setHomeMode(false);
+  };
+
   // The map is created once, so its click handler reads the latest function from a ref
   const startPinRef = useRef(startPinAt);
-  startPinRef.current = startPinAt;
+  startPinRef.current = (spot) => (homeModeRef.current ? saveHomeAt(spot) : startPinAt(spot));
+  const homeModeRef = useRef(homeMode);
+  homeModeRef.current = homeMode;
+
+  const me = flockMembers.find((g) => g.isMe);
+  const needsHome = Boolean(me && !me.home);
+
+  // Where each goose should stand right now:
+  //  • at the pin being added, if ticked in "Who was there"
+  //  • at the open place, if they went there
+  //  • otherwise at home (hidden if they haven't set one)
+  const gooseSpots = useMemo(() => {
+    const gathering = pin
+      ? { at: pin, names: formState.people }
+      : displayPlace && displayPlace.lat != null
+        ? { at: { lat: displayPlace.lat, lng: displayPlace.lng }, names: displayPlace.people || [] }
+        : null;
+
+    const spots = flockMembers.map((goose) => {
+      const atPin = Boolean(gathering && gathering.names.includes(goose.name));
+      return { goose, atPin, target: atPin ? gathering.at : goose.home, offset: [0, 0] };
+    });
+
+    // Spread geese that share a spot so they don't stand on top of each other
+    const groups = {};
+    spots.forEach((spot) => {
+      if (!spot.target) return;
+      const precision = spot.atPin ? 5 : 2; // homes within ~1 km huddle together
+      const key = `${spot.atPin}|${spot.target.lat.toFixed(precision)}|${spot.target.lng.toFixed(precision)}`;
+      (groups[key] ||= []).push(spot);
+    });
+    Object.values(groups).forEach((group) => {
+      group.sort((a, b) => a.goose.name.localeCompare(b.goose.name));
+      group.forEach((spot, i) => {
+        if (spot.atPin) {
+          // Alternate left / right of the pin, stepping outward
+          const side = i % 2 === 0 ? -1 : 1;
+          const step = Math.floor(i / 2);
+          spot.offset = [side * (46 + step * 38), 4 + (step % 2) * 6];
+        } else {
+          spot.offset = [(i - (group.length - 1) / 2) * 26, 0];
+        }
+      });
+    });
+    return spots;
+  }, [pin?.lat, pin?.lng, formState.people, displayPlace, flockMembers]);
 
   // ── Create the globe once
   useEffect(() => {
@@ -2745,6 +2929,17 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
             );
           })}
 
+          {/* The flock: each goose stands at home, or with the group at a pin */}
+          {map && gooseSpots.map(({ goose, target, offset }) => (
+            <WalkingGoose
+              key={goose.dbId || goose.name}
+              map={map}
+              goose={goose}
+              target={target}
+              offset={offset}
+            />
+          ))}
+
           {/* Place being added */}
           {map && pin && (
             <MapMarker map={map} lat={pin.lat} lng={pin.lng} raised>
@@ -2820,14 +3015,54 @@ function ZoomableMap({ onSavePlace, onUpdatePlace, focusedPlace, onFocusPlace, s
           {!map && !mapError && <div className="globe-status">Loading the globe…</div>}
           {mapError && <div className="globe-status error">{mapError}</div>}
 
-          {!pin && map && (
+          {map && homeMode && (
+            <div className="globe-banner">
+              <span>{savingHome ? 'Saving your home…' : 'Tap the globe where your goose lives'}</span>
+              {'geolocation' in navigator && (
+                <button
+                  type="button"
+                  disabled={savingHome}
+                  onClick={() => navigator.geolocation.getCurrentPosition(
+                    (pos) => saveHomeAt({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+                    () => {},
+                    { enableHighAccuracy: false, timeout: 10000 }
+                  )}
+                >
+                  Use my location
+                </button>
+              )}
+              <button type="button" className="ghost" onClick={() => setHomeMode(false)}>Cancel</button>
+            </div>
+          )}
+
+          {map && !homeMode && needsHome && !pin && !displayPlace && (
+            <div className="globe-banner">
+              <span>🪿 Your goose needs a home</span>
+              <button type="button" onClick={() => setHomeMode(true)}>Set home</button>
+            </div>
+          )}
+
+          {!pin && !displayPlace && !homeMode && !needsHome && map && (
             <div className="globe-hint">Tap anywhere on the globe to add a place</div>
           )}
+
+          {/* Search sits inside the map so it stays centered on it */}
+          {searchBar}
 
           <div className="zoom-controls">
             <button type="button" className="zoom-button" onClick={() => map?.zoomIn()} title="Zoom in">+</button>
             <button type="button" className="zoom-button" onClick={() => map?.zoomOut()} title="Zoom out">−</button>
             <button type="button" className="zoom-button" onClick={() => flyToFlock()} title="Our places">🪿</button>
+            {onSetHome && (
+              <button
+                type="button"
+                className={`zoom-button ${homeMode ? 'active' : ''}`}
+                onClick={() => { setPin(null); if (onFocusPlace) onFocusPlace(null); setHomeMode((v) => !v); }}
+                title="Set my home"
+              >
+                🏠
+              </button>
+            )}
             <button
               type="button"
               className="zoom-button"

@@ -2704,7 +2704,7 @@ body {
 .globe-hint {
   position: absolute;
   left: 50%;
-  bottom: 14px;
+  top: 14px;
   transform: translateX(-50%);
   padding: 6px 14px;
   border-radius: 999px;
@@ -2724,4 +2724,162 @@ body {
 
 .globe-map .maplibregl-ctrl-attrib {
   font-size: 10px;
+}
+
+/* Search bar centered on the map, clear of the zoom buttons on the right */
+.zoomable-map .map-search-form {
+  width: min(calc(100% - 128px), 420px);
+}
+
+/* ── Walking geese ── */
+.goose-walker-root {
+  z-index: 2;
+  pointer-events: auto;
+}
+
+.goose-walker {
+  position: relative;
+  width: 38px;
+  height: 42px;
+  display: grid;
+  place-items: end center;
+}
+
+.goose-walker-body {
+  width: 38px;
+  height: 38px;
+  transform-origin: 50% 100%;
+  animation: goose-idle 3.2s ease-in-out infinite;
+}
+
+.goose-walker-art {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.3));
+  font-size: 28px;
+  line-height: 38px;
+  text-align: center;
+}
+
+.goose-walker-shadow {
+  position: absolute;
+  left: 50%;
+  bottom: -2px;
+  width: 24px;
+  height: 6px;
+  margin-left: -12px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.28);
+  filter: blur(1px);
+}
+
+/* face the way it's going */
+.facing-left .goose-walker {
+  transform: scaleX(-1);
+}
+
+/* waddle: rock side to side and bob */
+.walking .goose-walker-body {
+  animation: goose-waddle 0.34s ease-in-out infinite alternate;
+}
+
+/* flight: bigger, tilted, flapping, shadow stays on the ground */
+.flying .goose-walker-body {
+  animation: goose-flap 0.28s ease-in-out infinite alternate;
+}
+
+.flying .goose-walker-shadow {
+  opacity: 0.35;
+  transform: scale(0.6);
+}
+
+.arriving .goose-walker {
+  animation: goose-pop 420ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes goose-idle {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  50%      { transform: translateY(-1px) scaleY(1.03); }
+}
+
+@keyframes goose-waddle {
+  from { transform: rotate(-9deg) translateY(0); }
+  to   { transform: rotate(9deg) translateY(-4px); }
+}
+
+@keyframes goose-flap {
+  from { transform: scale(1.15) rotate(-14deg) translateY(0); }
+  to   { transform: scale(1.22, 1.1) rotate(-10deg) translateY(-3px); }
+}
+
+@keyframes goose-pop {
+  from { transform: scale(0.2); opacity: 0; }
+  to   { transform: scale(1);   opacity: 1; }
+}
+
+.facing-left.arriving .goose-walker {
+  animation-name: goose-pop-left;
+}
+
+@keyframes goose-pop-left {
+  from { transform: scaleX(-1) scale(0.2); opacity: 0; }
+  to   { transform: scaleX(-1) scale(1);   opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goose-walker-body,
+  .walking .goose-walker-body,
+  .flying .goose-walker-body {
+    animation: none;
+  }
+}
+
+/* ── Banners on the globe (set home) ── */
+.globe-banner {
+  position: absolute;
+  left: 50%;
+  top: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px 6px 14px;
+  border-radius: 999px;
+  background: rgba(33, 23, 26, 0.82);
+  color: #f2e6d8;
+  font-size: 0.82rem;
+  font-weight: 700;
+  white-space: nowrap;
+  z-index: 7;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+.globe-banner button {
+  border: none;
+  border-radius: 999px;
+  padding: 6px 12px;
+  background: #c89a7d;
+  color: #fff;
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.globe-banner button.ghost {
+  background: transparent;
+  color: #f2e6d8;
+  text-decoration: underline;
+  padding: 6px 8px;
+}
+
+.globe-banner button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.zoom-button.active {
+  background: #c89a7d;
+  color: #fff;
 }
